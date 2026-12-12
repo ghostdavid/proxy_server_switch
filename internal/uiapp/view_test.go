@@ -92,6 +92,24 @@ func TestStatusDoesNotRefreshPeriodically(t *testing.T) {
 	}
 }
 
+func TestVersionOnlyAppearsInAbout(t *testing.T) {
+	model := NewModel(&fakeBackend{}, Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
+	model.sync = true
+	tester := ui.NewTester(model.View, 760, 720)
+	tester.Advance(32 * time.Millisecond)
+	if _, ok := tester.Find("v" + model.Version()); ok {
+		t.Fatal("main window shows the software version")
+	}
+
+	if err := tester.Click("关于"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(32 * time.Millisecond)
+	if _, ok := tester.Find("Windows 代理开关 v" + model.Version()); !ok {
+		t.Fatal("about dialog does not show the software version")
+	}
+}
+
 func TestMainViewWorkflow(t *testing.T) {
 	backend := &fakeBackend{}
 	model := NewModel(backend, Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})

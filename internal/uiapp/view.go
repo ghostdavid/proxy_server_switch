@@ -175,7 +175,6 @@ func (m *Model) footer() {
 		ui.Text(m.statusText).Style(mutedText, s.Grow(1), s.MinWidth(0), s.SingleLine(true)).Key("status-message")
 		ui.Button("关于").Key("about").OnClick(func() { m.aboutOpen.Set(true) })
 		ui.Button("退出").Key("exit-app").OnClick(m.RequestExit)
-		ui.Text("v"+m.Version()).Style(mutedText, s.NoShrink(true))
 	})
 	ui.Text("仅管理当前用户的手动系统代理，无需管理员权限；不检测代理服务器可用性。").Style(mutedText)
 }
