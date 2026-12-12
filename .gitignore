@@ -1,0 +1,14 @@
+# Personal proxy settings may contain private network addresses.
+/config.json
+/.local/
+
+# Go and build outputs.
+/proxy_server_switch_go
+/proxy_server_switch_go.exe
+*.syso
+*.test
+*.out
+
+# Temporary files and logs.
+*.tmp
+*.log
