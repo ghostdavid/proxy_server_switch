@@ -12,12 +12,16 @@ import (
 
 type fakeBackend struct {
 	state        core.ProxyState
+	statusCalls  int
 	enableCalls  int
 	disableCalls int
 	lastEnabled  core.Config
 }
 
-func (b *fakeBackend) Status() (core.ProxyState, error) { return b.state, nil }
+func (b *fakeBackend) Status() (core.ProxyState, error) {
+	b.statusCalls++
+	return b.state, nil
+}
 
 func (b *fakeBackend) Enable(config core.Config) error {
 	b.enableCalls++
@@ -56,6 +60,36 @@ func replaceInput(t *testing.T, tester *ui.Tester, label, value string) {
 	}
 	tester.Key(ui.Cmd, ui.KeyA)
 	tester.Type(value)
+}
+
+func TestStatusDoesNotRefreshPeriodically(t *testing.T) {
+	backend := &fakeBackend{}
+	model := NewModel(backend, Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
+	model.sync = true
+	tester := ui.NewTester(model.View, 760, 720)
+	tester.Advance(32 * time.Millisecond)
+	if backend.statusCalls != 1 {
+		t.Fatalf("initial status reads = %d, want 1", backend.statusCalls)
+	}
+
+	backend.state = core.ProxyState{Enabled: true, Server: "192.0.2.40:8080"}
+	tester.Advance(5 * time.Second)
+	if backend.statusCalls != 1 {
+		t.Fatalf("status reads without user action = %d, want 1", backend.statusCalls)
+	}
+	if model.state.Peek().Enabled {
+		t.Fatal("model state changed without a refresh")
+	}
+
+	if err := tester.Click("刷新状态"); err != nil {
+		t.Fatal(err)
+	}
+	if backend.statusCalls != 2 {
+		t.Fatalf("status reads after manual refresh = %d, want 2", backend.statusCalls)
+	}
+	if !model.state.Peek().Enabled || model.state.Peek().Server != backend.state.Server {
+		t.Fatalf("manually refreshed state = %+v, want %+v", model.state.Peek(), backend.state)
+	}
 }
 
 func TestMainViewWorkflow(t *testing.T) {

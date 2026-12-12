@@ -19,12 +19,8 @@ func (m *Model) View() {
 	ui.OnCleanup(func() {
 		m.closed = true
 		m.generation++
-		if m.timerCancel != nil {
-			m.timerCancel()
-		}
 	})
 	m.context.Post(func() { m.RefreshStatus(false) })
-	m.scheduleStatusRefresh()
 	ui.Effect(func() {
 		state := m.state.Get()
 		m.hasStatus.Get()

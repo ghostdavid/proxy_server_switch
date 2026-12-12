@@ -3,7 +3,6 @@ package uiapp
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -49,12 +48,11 @@ type Model struct {
 	aboutOpen   *ui.Signal[bool]
 	exitOpen    *ui.Signal[bool]
 
-	generation  int
-	exiting     bool
-	closed      bool
-	configErr   error
-	timerCancel func()
-	sync        bool
+	generation int
+	exiting    bool
+	closed     bool
+	configErr  error
+	sync       bool
 }
 
 func NewModel(backend core.Backend, options Options) *Model {
@@ -138,7 +136,6 @@ func (m *Model) ShowWindow() {
 	}
 	m.window.Show()
 	m.window.Focus()
-	m.RefreshStatus(false)
 }
 
 func (m *Model) post(fn func()) {
@@ -441,16 +438,6 @@ func (m *Model) RefreshStatus(manual bool) {
 				}
 			}
 		})
-	})
-}
-
-func (m *Model) scheduleStatusRefresh() {
-	if m.closed {
-		return
-	}
-	m.timerCancel = m.context.After(2*time.Second, func() {
-		m.RefreshStatus(false)
-		m.scheduleStatusRefresh()
 	})
 }
 
