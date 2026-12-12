@@ -7,6 +7,7 @@ type Config struct {
 	ProxyPort       int      `json:"ProxyPort"`
 	BypassAddresses []string `json:"BypassAddresses"`
 	BypassLocal     bool     `json:"BypassLocal"`
+	AutoStart       bool     `json:"AutoStart"`
 }
 
 type ProxyState struct {
@@ -19,6 +20,10 @@ type Backend interface {
 	Status() (ProxyState, error)
 	Enable(Config) error
 	Disable() error
+}
+
+type StartupManager interface {
+	SetAutoStart(executablePath string, enabled bool) error
 }
 
 func DefaultConfig() Config {

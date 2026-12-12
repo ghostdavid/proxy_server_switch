@@ -53,7 +53,7 @@ func TestConfigRoundTripAndAtomicReplacement(t *testing.T) {
 	}
 	want := Config{
 		ProxyAddress: "192.0.2.10", ProxyPort: 8080,
-		BypassAddresses: []string{"localhost", "192.168.*"}, BypassLocal: true,
+		BypassAddresses: []string{"localhost", "192.168.*"}, BypassLocal: true, AutoStart: true,
 	}
 	if _, err := SaveConfig(want, path); err != nil {
 		t.Fatal(err)
@@ -117,5 +117,33 @@ func TestLoadConfigRejectsMissingOrInvalidFields(t *testing.T) {
 	}
 	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "BypassLocal") {
 		t.Fatalf("null bool error = %v", err)
+	}
+}
+
+func TestLoadConfigDefaultsAutoStartForOldConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	data := `{"ProxyAddress":"127.0.0.1","ProxyPort":7890,"BypassAddresses":[],"BypassLocal":true}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.AutoStart {
+		t.Fatal("old config enabled auto-start")
+	}
+}
+
+func TestLoadConfigRejectsInvalidAutoStart(t *testing.T) {
+	for _, value := range []string{`"true"`, `null`} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		data := `{"ProxyAddress":"127.0.0.1","ProxyPort":7890,"BypassAddresses":[],"BypassLocal":true,"AutoStart":` + value + `}`
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "AutoStart") {
+			t.Fatalf("AutoStart %s error = %v", value, err)
+		}
 	}
 }

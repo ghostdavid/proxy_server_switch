@@ -52,7 +52,7 @@ func NormalizeConfig(config Config) (Config, error) {
 
 	return Config{
 		ProxyAddress: ip.String(), ProxyPort: config.ProxyPort,
-		BypassAddresses: bypass, BypassLocal: config.BypassLocal,
+		BypassAddresses: bypass, BypassLocal: config.BypassLocal, AutoStart: config.AutoStart,
 	}, nil
 }
 
@@ -100,6 +100,14 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if err := json.Unmarshal(raw["BypassLocal"], &config.BypassLocal); err != nil {
 		return Config{}, fmt.Errorf("配置文件字段 BypassLocal 必须是 true 或 false：%w", err)
+	}
+	if value, ok := raw["AutoStart"]; ok {
+		if string(value) == "null" {
+			return Config{}, errors.New("配置文件字段 AutoStart 必须是 true 或 false。")
+		}
+		if err := json.Unmarshal(value, &config.AutoStart); err != nil {
+			return Config{}, fmt.Errorf("配置文件字段 AutoStart 必须是 true 或 false：%w", err)
+		}
 	}
 	if config.BypassAddresses == nil {
 		config.BypassAddresses = []string{}

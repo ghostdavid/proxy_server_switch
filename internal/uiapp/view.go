@@ -113,6 +113,8 @@ func (m *Model) configCard() {
 			ui.Text("范围 1–65535").Style(mutedText)
 		})
 		ui.Checkbox(m.bypassLocal, "请勿将代理服务器用于本地（Intranet）地址").Key("bypass-local")
+		ui.Checkbox(m.autoStart, "开机自启动").Key("auto-start")
+		ui.Text("登录 Windows 后自动在托盘运行，并使用已保存的配置开启代理。").Style(mutedText)
 		ui.Text("请勿对以下列条目开头的地址使用代理服务器").Style(s.FontSize(13))
 		ui.TextArea(m.bypassText).Label("例外地址，每行一个条目").Key("bypass-addresses").Style(fillInput, s.Height(150), s.MinHeight(90), s.Grow(1))
 		ui.Text("每行一个条目，例如 192.168.* 或 *.example.com").Style(mutedText)

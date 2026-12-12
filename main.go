@@ -32,6 +32,20 @@ var proxyOnIcon []byte
 //go:embed resources/proxy-off.png
 var proxyOffIcon []byte
 
+type appBackend interface {
+	core.Backend
+	core.StartupManager
+}
+
+func autoStartRequested(args []string) bool {
+	for _, arg := range args {
+		if arg == "--autostart" {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -45,21 +59,31 @@ func main() {
 		log.Printf("解析标题栏图标失败: %v", err)
 	}
 	var backend core.Backend = core.NewService()
+	var startup core.StartupManager = core.NewStartupService()
 	if automationBuild && os.Getenv("PROXY_SWITCH_UI_TEST") == "1" {
-		backend = newUITestBackend()
+		testBackend := newUITestBackend()
+		backend = testBackend
+		startup = testBackend
 	}
+	autoStart := autoStartRequested(os.Args[1:])
 	model := uiapp.NewModel(backend, uiapp.Options{
-		ConfigPath:  filepath.Join(filepath.Dir(executable), "config.json"),
+		ConfigPath: filepath.Join(filepath.Dir(executable), "config.json"), ExecutablePath: executable, Startup: startup,
 		LicenseText: licenseText, NoticesText: noticesText, TitleIcon: titleIcon,
 		AppIcon: appIcon, ProxyOnIcon: proxyOnIcon, ProxyOffIcon: proxyOffIcon,
 	})
-	mygo.App.OnSecondInstance(func([]string, string) { model.ShowWindow() })
+	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		if autoStartRequested(args) {
+			model.EnableAtStartup()
+			return
+		}
+		model.ShowWindow()
+	})
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
 			Title: fmt.Sprintf("Windows 代理开关 v%s", buildinfo.Version),
 			Width: 760, Height: 720, MinWidth: 680, MinHeight: 640,
-			TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 44,
+			TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 44, Hidden: autoStart,
 			Content: ui.View(model.View),
 		})
 		model.SetWindow(window)
@@ -72,10 +96,14 @@ func main() {
 		})
 		if err != nil {
 			log.Printf("创建托盘图标失败: %v", err)
+			model.ShowWindow()
 			return
 		}
 		tray.OnClick(model.Toggle)
 		model.SetTray(tray)
+		if autoStart {
+			model.EnableAtStartup()
+		}
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
