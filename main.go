@@ -32,6 +32,12 @@ var proxyOnIcon []byte
 //go:embed resources/proxy-off.png
 var proxyOffIcon []byte
 
+//go:embed resources/proxy-on-tray.png
+var proxyOnTrayIcon []byte
+
+//go:embed resources/proxy-off-tray.png
+var proxyOffTrayIcon []byte
+
 type appBackend interface {
 	core.Backend
 	core.StartupManager
@@ -70,6 +76,7 @@ func main() {
 		ConfigPath: filepath.Join(filepath.Dir(executable), "config.json"), ExecutablePath: executable, Startup: startup,
 		LicenseText: licenseText, NoticesText: noticesText, TitleIcon: titleIcon,
 		AppIcon: appIcon, ProxyOnIcon: proxyOnIcon, ProxyOffIcon: proxyOffIcon,
+		ProxyOnTrayIcon: proxyOnTrayIcon, ProxyOffTrayIcon: proxyOffTrayIcon,
 	})
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		if autoStartRequested(args) {
@@ -92,7 +99,7 @@ func main() {
 			{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { model.RequestExit() }},
 		})
 		tray, err := mygo.NewTray(mygo.TrayOptions{
-			ID: "proxy-switch", Icon: proxyOffIcon, ToolTip: "Windows 代理开关", Menu: menu,
+			ID: "proxy-switch", Icon: proxyOffTrayIcon, ToolTip: "Windows 代理开关", Menu: menu,
 		})
 		if err != nil {
 			log.Printf("创建托盘图标失败: %v", err)

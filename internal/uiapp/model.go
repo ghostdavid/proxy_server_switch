@@ -11,15 +11,17 @@ import (
 )
 
 type Options struct {
-	ConfigPath     string
-	ExecutablePath string
-	Startup        core.StartupManager
-	LicenseText    string
-	NoticesText    string
-	TitleIcon      *ui.SVG
-	AppIcon        []byte
-	ProxyOnIcon    []byte
-	ProxyOffIcon   []byte
+	ConfigPath       string
+	ExecutablePath   string
+	Startup          core.StartupManager
+	LicenseText      string
+	NoticesText      string
+	TitleIcon        *ui.SVG
+	AppIcon          []byte
+	ProxyOnIcon      []byte
+	ProxyOffIcon     []byte
+	ProxyOnTrayIcon  []byte
+	ProxyOffTrayIcon []byte
 }
 
 type Model struct {
@@ -107,16 +109,21 @@ func (m *Model) SetTray(tray *mygo.Tray) {
 func (m *Model) updateShell(state core.ProxyState) {
 	enabled := m.hasStatus.Peek() && state.Enabled
 	icon := m.options.ProxyOffIcon
+	trayIcon := m.options.ProxyOffTrayIcon
 	tip := "代理已关闭｜单击切换"
 	if enabled {
 		icon = m.options.ProxyOnIcon
+		trayIcon = m.options.ProxyOnTrayIcon
 		tip = "代理已开启｜单击切换"
 	}
 	if !m.hasStatus.Peek() {
 		tip = "Windows 代理开关｜状态读取中"
 	}
-	if m.tray != nil && len(icon) > 0 {
-		_ = m.tray.SetIcon(icon, false)
+	if len(trayIcon) == 0 {
+		trayIcon = icon
+	}
+	if m.tray != nil && len(trayIcon) > 0 {
+		_ = m.tray.SetIcon(trayIcon, false)
 		m.tray.SetToolTip(tip)
 	}
 	if m.window != nil && len(icon) > 0 {

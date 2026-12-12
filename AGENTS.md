@@ -43,7 +43,7 @@ Windows 后端通过 `x/sys/windows/registry` 操作 HKCU。开启代理前记�
 
 `e2e` 标签引入 MyGo automation 插件和带互斥保护的内存系统后端；该后端保留代理字符串并模拟开启、关闭、状态读取和启动项设置。构建脚本只给隔离测试包提供合成示例配置，正式包不复制示例或个人配置。
 
-图标沿用原项目的应用、开启和关闭资产，新增同一双向切换图案的 SVG 矢量源稿用于沉浸式标题栏。PNG 用于任务栏与托盘，ICO 用于 Windows EXE 资源。README 截图只展示原生客户区，使用文档保留地址。
+图标沿用原项目的应用、开启和关闭资产并强化小尺寸线条。标题栏使用 SVG 矢量源稿，窗口使用 256px PNG，托盘使用直接绘制的 32px 状态 PNG，避免 MyGo 在 Windows 上按 256px 创建托盘 HICON 后再由系统缩小。应用与状态 ICO 均逐尺寸生成，包含 16/20/24/32/48/64/128/256px，应用 16px 版本采用像素对齐细节；ICO 用于 Windows EXE 资源。README 截图只展示原生客户区，使用文档保留地址。
 
 # 资料地图
 
@@ -66,7 +66,8 @@ Windows 后端通过 `x/sys/windows/registry` 操作 HKCU。开启代理前记�
 ├── resources/
 │   ├── app.manifest              # asInvoker、DPI 与 Windows 11 清单
 │   ├── app-icon.svg / .png / .ico # 标题栏矢量源稿与应用图标
-│   └── proxy-on / proxy-off      # 开启与关闭状态图标（PNG / ICO）
+│   ├── proxy-on / proxy-off      # 开启与关闭的窗口状态图标（256px PNG / 多尺寸 ICO）
+│   └── proxy-on-tray / proxy-off-tray # 开启与关闭的托盘专用图标（32px PNG）
 └── internal/
     ├── buildinfo/                # 产品版本与构建标识
     ├── core/                     # 配置、Windows 注册表、WinINet 与回归测试
