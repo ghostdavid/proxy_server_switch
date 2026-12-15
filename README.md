@@ -1,10 +1,10 @@
-# Windows代理快捷设置（proxy_switch）
+# Windows代理快捷开关（proxy_switch）
 
 **修改设置自动保存，单击托盘图标切换代理，双击打开主窗口。**
 
-![Windows代理快捷设置主界面（早期版本）](docs/images/main-window.png)
+![Windows代理快捷开关主界面（早期版本）](docs/images/main-window.png)
 
-当前版本：v2.2.5
+当前版本：v2.2.6
 
 这是一个面向 Windows 11 的中文桌面工具，使用 Go + MyGo 原生界面。它保存代理 IP、端口和例外地址，并管理当前 Windows 用户的手动系统代理。软件不提供代理服务器或节点。
 

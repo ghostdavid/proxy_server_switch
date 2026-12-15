@@ -1,6 +1,6 @@
 # 概况与交付
 
-Windows代理快捷设置（`proxy_switch`）v2.2.5 是原 PowerShell 项目的独立 Go + MyGo 原生 UI 重构版，原项目保持只读。应用面向 Windows 11，保存手动代理配置并切换当前用户系统代理，提供中文窗口、状态托盘、单实例唤醒和受保护退出。交付为 Windows x64 本地单 EXE 包，运行不依赖 PowerShell、Python、WebView2 或管理员权限。
+Windows代理快捷开关（`proxy_switch`）v2.2.6 是原 PowerShell 项目的独立 Go + MyGo 原生 UI 重构版，原项目保持只读。应用面向 Windows 11，保存手动代理配置并切换当前用户系统代理，提供中文窗口、状态托盘、单实例唤醒和受保护退出。交付为 Windows x64 本地单 EXE 包，运行不依赖 PowerShell、Python、WebView2 或管理员权限。
 
 项目使用 Go 1.27.4、MyGo v1.0.0-beta.12，许可证为 CC BY-NC-SA 4.0。版本由 `internal/buildinfo/VERSION` 与 `mygo.json` 共同记录，构建时同步核对应用清单。
 

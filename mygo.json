@@ -2,11 +2,11 @@
   "name": "proxy_switch",
   "slug": "proxy-switch",
   "identifier": "local.proxyswitch.go",
-  "version": "2.2.5",
+  "version": "2.2.6",
   "copyright": "2026 ProxySwitch contributors",
   "license": "CC-BY-NC-SA-4.0",
   "main": ".",
   "windows": {
-    "displayName": "Windows代理快捷设置"
+    "displayName": "Windows代理快捷开关"
   }
 }

@@ -7,7 +7,7 @@ import (
 
 const (
 	Name        = "proxy_switch"
-	DisplayName = "Windows代理快捷设置"
+	DisplayName = "Windows代理快捷开关"
 )
 
 //go:embed VERSION

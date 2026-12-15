@@ -94,7 +94,7 @@ func TestVersionOnlyAppearsInAbout(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Advance(32 * time.Millisecond)
-	if _, ok := tester.Find("Windows代理快捷设置 v" + model.Version()); !ok {
+	if _, ok := tester.Find("Windows代理快捷开关 v" + model.Version()); !ok {
 		t.Fatal("about dialog does not show the software version")
 	}
 }
