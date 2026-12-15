@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,26 +34,22 @@ func NormalizeConfig(config Config) (Config, error) {
 	}
 
 	bypass := make([]string, 0, len(config.BypassAddresses))
+	seen := make(map[string]bool, len(config.BypassAddresses))
 	for _, entry := range config.BypassAddresses {
 		value := strings.TrimSpace(entry)
 		if value == "" || strings.EqualFold(value, "<local>") {
 			continue
 		}
-		duplicate := false
-		for _, existing := range bypass {
-			if strings.EqualFold(existing, value) {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
+		key := strings.ToLower(value)
+		if !seen[key] {
+			seen[key] = true
 			bypass = append(bypass, value)
 		}
 	}
 
 	return Config{
 		ProxyAddress: ip.String(), ProxyPort: config.ProxyPort,
-		BypassAddresses: bypass, BypassLocal: config.BypassLocal, AutoStart: config.AutoStart,
+		BypassAddresses: bypass, BypassLocal: config.BypassLocal,
 	}, nil
 }
 
@@ -92,25 +89,21 @@ func LoadConfig(path string) (Config, error) {
 	if err := json.Unmarshal(raw["ProxyPort"], &config.ProxyPort); err != nil {
 		return Config{}, fmt.Errorf("配置文件字段 ProxyPort 必须是整数：%w", err)
 	}
-	if err := json.Unmarshal(raw["BypassAddresses"], &config.BypassAddresses); err != nil {
-		return Config{}, fmt.Errorf("配置文件字段 BypassAddresses 必须是字符串数组：%w", err)
+	var entries []*string
+	if err := json.Unmarshal(raw["BypassAddresses"], &entries); err != nil || entries == nil {
+		return Config{}, errors.New("配置文件字段 BypassAddresses 必须是字符串数组。")
+	}
+	for _, entry := range entries {
+		if entry == nil {
+			return Config{}, errors.New("例外地址必须是字符串。")
+		}
+		config.BypassAddresses = append(config.BypassAddresses, *entry)
 	}
 	if string(raw["BypassLocal"]) == "null" {
 		return Config{}, errors.New("配置文件字段 BypassLocal 必须是 true 或 false。")
 	}
 	if err := json.Unmarshal(raw["BypassLocal"], &config.BypassLocal); err != nil {
 		return Config{}, fmt.Errorf("配置文件字段 BypassLocal 必须是 true 或 false：%w", err)
-	}
-	if value, ok := raw["AutoStart"]; ok {
-		if string(value) == "null" {
-			return Config{}, errors.New("配置文件字段 AutoStart 必须是 true 或 false。")
-		}
-		if err := json.Unmarshal(value, &config.AutoStart); err != nil {
-			return Config{}, fmt.Errorf("配置文件字段 AutoStart 必须是 true 或 false：%w", err)
-		}
-	}
-	if config.BypassAddresses == nil {
-		config.BypassAddresses = []string{}
 	}
 	normalized, err := NormalizeConfig(config)
 	if err != nil {
@@ -138,6 +131,9 @@ func SaveConfig(config Config, path string) (Config, error) {
 	}
 	data = append(data, '\n')
 
+	if existing, err := os.ReadFile(fullPath); err == nil && bytes.Equal(existing, data) {
+		return normalized, nil
+	}
 	temporary, err := os.CreateTemp(directory, ".proxy-switch-*.tmp")
 	if err != nil {
 		return Config{}, fmt.Errorf("无法创建临时配置文件：%w", err)

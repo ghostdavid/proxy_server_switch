@@ -3,8 +3,8 @@
 /.local/
 
 # Go and build outputs.
-/proxy_server_switch_go
-/proxy_server_switch_go.exe
+/proxy_switch
+/proxy_switch.exe
 *.syso
 *.test
 *.out

@@ -1,4 +1,4 @@
-module proxy_server_switch_go
+module proxy_switch
 
 go 1.27.4
 

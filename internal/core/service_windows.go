@@ -5,6 +5,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -12,7 +13,7 @@ import (
 
 const internetSettingsKey = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`
 
-type Service struct{}
+type Service struct{ notifications *notifier }
 
 type valueSnapshot struct {
 	server         string
@@ -23,7 +24,7 @@ type valueSnapshot struct {
 	enabledExists  bool
 }
 
-func NewService() *Service { return &Service{} }
+func NewService() *Service { return &Service{notifications: &notifier{send: notifyProxySettings}} }
 
 func openSettings(access uint32) (registry.Key, error) {
 	key, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, access)
@@ -162,10 +163,18 @@ func (s *Service) Enable(config Config) error {
 		}
 		return fmt.Errorf("无法开启 Windows 代理，已恢复原设置：%w", writeErr)
 	}
-	return notifyProxySettings()
+	return s.notifications.request().wait(notificationWait)
 }
 
 func (s *Service) Disable() error {
+	return s.disable(notificationWait)
+}
+
+func (s *Service) DisableForExit() error {
+	return s.disable(3 * time.Second)
+}
+
+func (s *Service) disable(wait time.Duration) error {
 	key, err := openSettings(registry.SET_VALUE)
 	if err != nil {
 		return fmt.Errorf("无法关闭 Windows 代理：%w", err)
@@ -174,12 +183,15 @@ func (s *Service) Disable() error {
 	if err := key.SetDWordValue("ProxyEnable", 0); err != nil {
 		return fmt.Errorf("无法关闭 Windows 代理：%w", err)
 	}
-	return notifyProxySettings()
+	return s.notifications.request().wait(wait)
 }
 
+var internetSetOption = windows.NewLazySystemDLL("wininet.dll").NewProc("InternetSetOptionW")
+
 func notifyProxySettings() error {
-	wininet := windows.NewLazySystemDLL("wininet.dll")
-	internetSetOption := wininet.NewProc("InternetSetOptionW")
+	if err := internetSetOption.Find(); err != nil {
+		return fmt.Errorf("代理设置已写入，但无法载入 WinINet：%w", err)
+	}
 	for _, option := range []uintptr{39, 37} {
 		result, _, callErr := internetSetOption.Call(0, option, 0, 0)
 		if result == 0 {

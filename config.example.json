@@ -7,6 +7,5 @@
     "192.168.*",
     "*.example.com"
   ],
-  "BypassLocal": true,
-  "AutoStart": false
+  "BypassLocal": true
 }

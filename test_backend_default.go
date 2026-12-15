@@ -2,6 +2,8 @@
 
 package main
 
+import "proxy_switch/internal/core"
+
 const automationBuild = false
 
-func newUITestBackend() appBackend { return nil }
+func newUITestBackend() core.Backend { return nil }

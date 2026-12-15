@@ -3,6 +3,7 @@ package uiapp
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"proxy_switch/internal/buildinfo"
 )
 
 var (
@@ -16,15 +17,19 @@ var (
 
 func (m *Model) View() {
 	m.context = ui.Current()
+	m.watchConfig()
 	ui.OnCleanup(func() {
+		m.stopSaveTimer()
 		m.closed = true
 		m.generation++
 	})
 	m.context.Post(func() { m.RefreshStatus(false) })
 	ui.Effect(func() {
-		state := m.state.Get()
+		m.state.Get()
 		m.hasStatus.Get()
-		m.updateShell(state)
+		m.busy.Get()
+		m.refreshing.Get()
+		m.updateShell()
 	})
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -32,8 +37,9 @@ func (m *Model) View() {
 		ui.Column().Style(pageStyle).Children(func() {
 			m.statusCard()
 			m.configCard()
-			m.notice(m.errorText, true)
-			m.notice(m.warningText, false)
+			m.notice(m.saveError, "config-error", s.Palette.Danger)
+			m.notice(m.errorText, "error", s.Palette.Danger)
+			m.notice(m.warningText, "warning", s.Palette.Warning)
 			m.footer()
 		})
 	})
@@ -54,7 +60,7 @@ func (m *Model) titleBar() {
 		if m.options.TitleIcon != nil {
 			ui.Image(m.options.TitleIcon).Fit(ui.Contain).Style(s.Width(24), s.Height(24), s.NoShrink(true))
 		}
-		ui.Text("Windows 代理开关").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true))
+		ui.Text(buildinfo.DisplayName).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true))
 	})
 }
 
@@ -63,6 +69,9 @@ func (m *Model) statusCard() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text(func() string {
 				if !m.hasStatus.Get() {
+					if m.refreshing.Get() || m.busy.Get() {
+						return "● 正在读取代理状态"
+					}
 					return "● 无法读取代理状态"
 				}
 				if m.state.Get().Enabled {
@@ -72,7 +81,9 @@ func (m *Model) statusCard() {
 			}).Style(s.Dynamic(func() s.Attr {
 				color := s.Palette.TextMuted
 				if !m.hasStatus.Get() {
-					color = s.Palette.Danger
+					if !m.refreshing.Get() && !m.busy.Get() {
+						color = s.Palette.Danger
+					}
 				} else if m.state.Get().Enabled {
 					color = s.Palette.Success
 				}
@@ -97,7 +108,7 @@ func (m *Model) statusCard() {
 }
 
 func (m *Model) configCard() {
-	ui.Column().Style(cardStyle, s.Grow(1), s.MinHeight(0)).Children(func() {
+	ui.Column().Disabled(m.busy.Get).DimDisabled(false).Style(cardStyle, s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Text("代理配置").Style(sectionTitle)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text("代理 IP 地址").Style(fieldLabel)
@@ -109,8 +120,6 @@ func (m *Model) configCard() {
 			ui.Text("范围 1–65535").Style(mutedText)
 		})
 		ui.Checkbox(m.bypassLocal, "请勿将代理服务器用于本地（Intranet）地址").Key("bypass-local")
-		ui.Checkbox(m.autoStart, "开机自启动").Key("auto-start")
-		ui.Text("登录 Windows 后自动在托盘运行，并使用已保存的配置开启代理。").Style(mutedText)
 		ui.Text("请勿对以下列条目开头的地址使用代理服务器").Style(s.FontSize(13))
 		ui.TextArea(m.bypassText).Label("例外地址，每行一个条目").Key("bypass-addresses").Style(fillInput, s.Height(150), s.MinHeight(90), s.Grow(1))
 		ui.Text("每行一个条目，例如 192.168.* 或 *.example.com").Style(mutedText)
@@ -118,54 +127,66 @@ func (m *Model) configCard() {
 	})
 }
 
+type buttonState struct {
+	label            string
+	danger, disabled bool
+}
+
 func (m *Model) actionRow() {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-		ui.Button("保存配置").Key("save-config").Disabled(func() bool {
-			return m.busy.Get() || !m.dirty.Get()
-		}).OnClick(m.Save)
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Show(m.busy.Get, func() { ui.Spinner().Label("正在执行代理操作") })
 			ui.Text(func() string {
-				if m.busy.Get() {
-					return "正在执行…"
+				if m.saveError.Get() != "" {
+					return "配置未保存"
 				}
 				if m.dirty.Get() {
-					return "配置尚未保存"
+					return "正在自动保存…"
 				}
-				return "配置已保存"
+				return "配置更改会自动保存"
 			}).Style(s.Dynamic(func() s.Attr {
 				color := s.Palette.Success
-				if m.dirty.Get() {
+				if m.dirty.Get() || m.saveError.Get() != "" {
 					color = s.Palette.Warning
 				}
 				return s.Of(mutedText, s.TextColor(color), s.SingleLine(true))
 			})).Key("dirty-status")
 		})
-		ui.PrimaryButton(func() string {
-			if m.hasStatus.Get() && m.state.Get().Enabled {
-				return "关闭代理"
+		action := ui.NewMemo(func() buttonState {
+			switch {
+			case m.busy.Get():
+				return buttonState{label: "处理中…", disabled: true}
+			case m.refreshing.Get():
+				return buttonState{label: "读取中…", disabled: true}
+			case !m.hasStatus.Get():
+				return buttonState{label: "请刷新状态", disabled: true}
+			case m.state.Get().Enabled:
+				return buttonState{label: "关闭代理", danger: true}
+			default:
+				return buttonState{label: "开启代理"}
 			}
-			return "保存并开启代理"
-		}).Key("toggle-proxy").Disabled(m.busy.Get).Style(s.Dynamic(func() s.Attr {
-			if m.hasStatus.Get() && m.state.Get().Enabled {
-				return s.Of(s.Background(s.Palette.Danger), s.Hover(s.Background(s.Palette.Danger)))
-			}
-			return s.Attr{}
-		})).OnClick(m.Toggle)
+		})
+		ui.Button(func() string { return action.Get().label }).Key("toggle-proxy").Disabled(func() bool { return action.Get().disabled }).Style(
+			s.Width(154), s.BorderWidth(0), s.Dynamic(func() s.Attr {
+				state := action.Get()
+				bg, hover, pressed, text := s.Palette.Accent, s.Palette.AccentHover, s.Palette.AccentPressed, s.Palette.AccentText
+				if state.disabled {
+					bg, hover, pressed, text = s.Palette.SurfacePressed, s.Palette.SurfacePressed, s.Palette.SurfacePressed, s.Palette.Text
+				} else if state.danger {
+					bg, hover, pressed, text = s.Hex("#b42318"), s.Hex("#a11c12"), s.Hex("#86180f"), s.Hex("#fff")
+				}
+				return s.Of(s.Background(bg), s.TextColor(text), s.Hover(s.Background(hover)), s.Pressed(s.Background(pressed)))
+			})).OnClick(m.ApplyButton)
 	})
 }
 
-func (m *Model) notice(text *ui.Signal[string], isError bool) {
+func (m *Model) notice(text *ui.Signal[string], key string, color s.Color) {
 	ui.Show(func() bool { return text.Get() != "" }, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(10), s.Background(s.Palette.Warning.Alpha(0.1)), s.Radius(8)).Children(func() {
-			ui.Text(text).Style(s.Dynamic(func() s.Attr {
-				color := s.Palette.Warning
-				if isError {
-					color = s.Palette.Danger
-				}
-				return s.Of(s.FontSize(12), s.TextColor(color), s.Grow(1), s.MinWidth(0))
-			})).Key(map[bool]string{true: "error-message", false: "warning-message"}[isError])
-			ui.Button("关闭").Key(map[bool]string{true: "dismiss-error", false: "dismiss-warning"}[isError]).OnClick(func() { text.Set("") })
+		ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12), s.Gap(10), s.Background(color.Alpha(0.1)), s.Radius(8)).Children(func() {
+			ui.Text(text).Style(s.FontSize(12), s.TextColor(color), s.Grow(1), s.MinWidth(0)).Key(key + "-message")
+			if text != m.saveError {
+				ui.Button("关闭").Key("dismiss-" + key).OnClick(func() { text.Set("") })
+			}
 		})
 	})
 }
@@ -181,9 +202,9 @@ func (m *Model) footer() {
 
 func (m *Model) aboutDialog() {
 	ui.Dialog(m.aboutOpen, func(panel ui.Element) {
-		panel.Label("关于 Windows 代理开关").Key("about-dialog").Style(s.Width(650), s.Padding(22), s.Gap(10))
-		ui.Text("Windows 代理开关 v"+m.Version()).Style(s.FontSize(20), s.FontWeight(s.Bold))
-		ui.Text("Go + MyGo 原生界面\n项目许可证：CC BY-NC-SA 4.0").Style(mutedText)
+		panel.Label("关于 "+buildinfo.DisplayName).Key("about-dialog").Style(s.Width(650), s.Padding(22), s.Gap(10))
+		ui.Text(buildinfo.DisplayName+" v"+m.Version()).Style(s.FontSize(20), s.FontWeight(s.Bold))
+		ui.Text(buildinfo.Name + " · Go + MyGo 原生界面\n项目许可证：CC BY-NC-SA 4.0").Style(mutedText)
 		ui.ScrollView().Style(s.Height(350)).Children(func() {
 			ui.Text(m.options.LicenseText + "\n\n" + m.options.NoticesText).Style(s.FontSize(11))
 		})
@@ -193,13 +214,13 @@ func (m *Model) aboutDialog() {
 
 func (m *Model) exitDialog() {
 	ui.Dialog(m.exitOpen, func(panel ui.Element) {
-		panel.Label("退出代理开关").Key("exit-dialog").Style(s.Width(520), s.Padding(22), s.Gap(12))
-		ui.Text("配置尚未保存，是否保存后退出？").Style(s.FontSize(20), s.FontWeight(s.Bold))
-		ui.Text("退出前会关闭 Windows 系统代理。选择“不保存退出”将放弃本次未保存的配置修改，但保留此前已保存的文件。").Style(s.FontSize(13))
+		panel.Label("退出"+buildinfo.DisplayName).Key("exit-dialog").Style(s.Width(520), s.Padding(22), s.Gap(12))
+		ui.Text("配置未能自动保存").Style(s.FontSize(20), s.FontWeight(s.Bold))
+		ui.Text(m.saveError).Style(s.FontSize(13))
+		ui.Text("放弃本次修改并退出？退出前会关闭 Windows 系统代理。").Style(s.FontSize(13))
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 			ui.Button("取消").Key("cancel-exit").OnClick(func() { m.exitOpen.Set(false) })
-			ui.Button("不保存退出").Key("exit-without-save").OnClick(func() { m.ConfirmExit(false) })
-			ui.PrimaryButton("保存并退出").Key("exit-with-save").OnClick(func() { m.ConfirmExit(true) })
+			ui.Button("放弃修改并退出").Key("exit-without-save").OnClick(m.startExit)
 		})
 	})
 }

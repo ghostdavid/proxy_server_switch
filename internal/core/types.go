@@ -1,13 +1,17 @@
 package core
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+var ErrNotificationPending = errors.New("代理设置已写入，Windows 刷新通知已转入后台。")
 
 type Config struct {
 	ProxyAddress    string   `json:"ProxyAddress"`
 	ProxyPort       int      `json:"ProxyPort"`
 	BypassAddresses []string `json:"BypassAddresses"`
 	BypassLocal     bool     `json:"BypassLocal"`
-	AutoStart       bool     `json:"AutoStart"`
 }
 
 type ProxyState struct {
@@ -20,10 +24,6 @@ type Backend interface {
 	Status() (ProxyState, error)
 	Enable(Config) error
 	Disable() error
-}
-
-type StartupManager interface {
-	SetAutoStart(executablePath string, enabled bool) error
 }
 
 func DefaultConfig() Config {

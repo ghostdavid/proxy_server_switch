@@ -1,44 +1,51 @@
 package uiapp
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"proxy_server_switch_go/internal/buildinfo"
-	"proxy_server_switch_go/internal/core"
+	"proxy_switch/internal/buildinfo"
+	"proxy_switch/internal/core"
 )
 
 type Options struct {
-	ConfigPath       string
-	ExecutablePath   string
-	Startup          core.StartupManager
-	LicenseText      string
-	NoticesText      string
-	TitleIcon        *ui.SVG
-	AppIcon          []byte
-	ProxyOnIcon      []byte
-	ProxyOffIcon     []byte
-	ProxyOnTrayIcon  []byte
-	ProxyOffTrayIcon []byte
+	ConfigPath   string
+	LicenseText  string
+	NoticesText  string
+	TitleIcon    *ui.SVG
+	AppIcon      []byte
+	ProxyOnIcon  []byte
+	ProxyOffIcon []byte
+}
+
+type statusTray interface {
+	Update(enabled bool, tip string)
 }
 
 type Model struct {
-	backend core.Backend
-	options Options
-	context *ui.Context
-	window  *mygo.Window
-	tray    *mygo.Tray
+	backend       core.Backend
+	options       Options
+	context       *ui.Context
+	window        *mygo.Window
+	tray          statusTray
+	windowIcon    int
+	pendingToggle bool
+	pendingExit   bool
+	closing       bool
 
 	address     *ui.Signal[string]
 	port        *ui.Signal[float64]
 	bypassText  *ui.Signal[string]
 	bypassLocal *ui.Signal[bool]
-	autoStart   *ui.Signal[bool]
-	saved       core.Config
-	savedRev    *ui.Signal[int]
+	form        *ui.Memo[configForm]
+	savedForm   *ui.Signal[configForm]
 	dirty       *ui.Memo[bool]
+	saveError   *ui.Signal[string]
+	saving      bool
+	cancelSave  func()
 
 	state       *ui.Signal[core.ProxyState]
 	hasStatus   *ui.Signal[bool]
@@ -62,84 +69,107 @@ func NewModel(backend core.Backend, options Options) *Model {
 	initialError := ""
 	if err != nil {
 		config = core.DefaultConfig()
-		initialError = err.Error() + "\n已载入默认配置，请检查后重新保存。"
+		initialError = loadErrorMessage(err)
 	}
 	m := &Model{
-		backend: backend, options: options, saved: config, configErr: err,
+		backend: backend, options: options, configErr: err,
 		address: ui.NewSignal(config.ProxyAddress), port: ui.NewSignal(float64(config.ProxyPort)),
 		bypassText: ui.NewSignal(strings.Join(config.BypassAddresses, "\n")), bypassLocal: ui.NewSignal(config.BypassLocal),
-		autoStart: ui.NewSignal(config.AutoStart),
-		savedRev:  ui.NewSignal(0), state: ui.NewSignal(core.ProxyState{}), hasStatus: ui.NewSignal(false),
+		saveError: ui.NewSignal(initialError), state: ui.NewSignal(core.ProxyState{}), hasStatus: ui.NewSignal(false),
 		busy: ui.NewSignal(false), refreshing: ui.NewSignal(false), statusText: ui.NewSignal("正在读取 Windows 代理状态…"),
-		errorText: ui.NewSignal(initialError), warningText: ui.NewSignal(""),
+		errorText: ui.NewSignal(""), warningText: ui.NewSignal(""),
 		aboutOpen: ui.NewSignal(false), exitOpen: ui.NewSignal(false),
 	}
-	m.dirty = ui.NewMemo(func() bool {
-		m.savedRev.Get()
-		return m.address.Get() != m.saved.ProxyAddress ||
-			m.port.Get() != float64(m.saved.ProxyPort) ||
-			m.bypassText.Get() != strings.Join(m.saved.BypassAddresses, "\n") ||
-			m.bypassLocal.Get() != m.saved.BypassLocal ||
-			m.autoStart.Get() != m.saved.AutoStart
+	m.form = ui.NewMemo(func() configForm {
+		return configForm{address: m.address.Get(), port: int(m.port.Get()), bypassText: m.bypassText.Get(),
+			bypassLocal: m.bypassLocal.Get()}
 	})
+	m.savedForm = ui.NewSignal(m.form.Peek())
+	m.dirty = ui.NewMemo(func() bool { return m.form.Get() != m.savedForm.Get() })
 	return m
 }
 
 func (m *Model) SetWindow(window *mygo.Window) {
 	m.window = window
-	if len(m.options.AppIcon) > 0 {
-		_ = window.SetIcon(m.options.AppIcon)
-	}
+	m.windowIcon = -1
+	minimizeClicked, closeClicked := observeCaption(window.NativeHandle())
 	window.OnClose(func(event *mygo.CloseEvent) {
 		if m.exiting {
 			return
 		}
 		event.PreventDefault()
-		m.HideToTray()
+		if closeClicked() && m.tray != nil {
+			m.HideToTray()
+		} else {
+			window.Minimize()
+		}
 	})
-	window.OnMinimize(m.HideToTray)
-	m.updateShell(m.state.Peek())
+	window.OnMinimize(func() {
+		if minimizeClicked() {
+			m.HideToTray()
+		}
+	})
+	m.updateShell()
 }
 
-func (m *Model) SetTray(tray *mygo.Tray) {
+func (m *Model) SetTray(tray statusTray) {
 	m.tray = tray
-	m.updateShell(m.state.Peek())
+	m.updateShell()
 }
 
-func (m *Model) updateShell(state core.ProxyState) {
-	enabled := m.hasStatus.Peek() && state.Enabled
-	icon := m.options.ProxyOffIcon
-	trayIcon := m.options.ProxyOffTrayIcon
-	tip := "代理已关闭｜单击切换"
+func (m *Model) TrayFailed(err error) {
+	if m.closed || m.exiting {
+		return
+	}
+	m.tray = nil
+	m.errorText.Set(err.Error())
+	m.ShowWindow()
+}
+
+func (m *Model) HandleLaunch() {
+	if m.window != nil {
+		m.window.Update(m.ShowWindow)
+	}
+}
+
+func (m *Model) updateShell() {
+	known := m.hasStatus.Peek()
+	enabled := known && m.state.Peek().Enabled
+	kind, icon, tip := 1, m.options.ProxyOffIcon, "代理已关闭｜单击切换，双击打开设置"
 	if enabled {
-		icon = m.options.ProxyOnIcon
-		trayIcon = m.options.ProxyOnTrayIcon
-		tip = "代理已开启｜单击切换"
+		kind, icon, tip = 2, m.options.ProxyOnIcon, "代理已开启｜单击切换，双击打开设置"
 	}
-	if !m.hasStatus.Peek() {
-		tip = "Windows 代理开关｜状态读取中"
+	if !known {
+		kind, icon, tip = 0, m.options.AppIcon, "状态未知｜请打开设置刷新"
 	}
-	if len(trayIcon) == 0 {
-		trayIcon = icon
+	if m.refreshing.Peek() {
+		tip = "正在读取状态…"
 	}
-	if m.tray != nil && len(trayIcon) > 0 {
-		_ = m.tray.SetIcon(trayIcon, false)
-		m.tray.SetToolTip(tip)
+	if m.busy.Peek() {
+		tip = "正在处理…"
 	}
-	if m.window != nil && len(icon) > 0 {
-		_ = m.window.SetIcon(icon)
+	if m.tray != nil {
+		m.tray.Update(enabled, buildinfo.DisplayName+"｜"+tip)
+	}
+	if m.window != nil && m.windowIcon != kind && len(icon) > 0 {
+		if m.window.SetIcon(icon) == nil {
+			m.windowIcon = kind
+		}
 	}
 }
 
 func (m *Model) HideToTray() {
-	if m.window != nil && !m.exiting {
+	if m.window != nil && !m.exiting && m.tray != nil {
 		m.window.Hide()
 	}
 }
 
 func (m *Model) ShowWindow() {
-	if m.window == nil || m.exiting {
+	if m.window == nil || m.exiting || m.closed {
 		return
+	}
+	if m.window.IsMinimized() {
+		m.window.Restore()
 	}
 	m.window.Show()
 	m.window.Focus()
@@ -150,10 +180,10 @@ func (m *Model) post(fn func()) {
 		fn()
 		return
 	}
-	if m.context != nil {
-		m.context.Post(fn)
-	} else if m.window != nil {
+	if m.window != nil {
 		m.window.Update(fn)
+	} else if m.context != nil {
+		m.context.Post(fn)
 	}
 }
 
@@ -163,59 +193,6 @@ func (m *Model) run(work func()) {
 	} else {
 		go work()
 	}
-}
-
-func (m *Model) draft() core.Config {
-	text := strings.ReplaceAll(m.bypassText.Peek(), "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
-	return core.Config{
-		ProxyAddress: m.address.Peek(), ProxyPort: int(m.port.Peek()),
-		BypassAddresses: strings.Split(text, "\n"), BypassLocal: m.bypassLocal.Peek(),
-		AutoStart: m.autoStart.Peek(),
-	}
-}
-
-func (m *Model) validateDraft() (core.Config, bool) {
-	config, err := core.NormalizeConfig(m.draft())
-	if err != nil {
-		m.errorText.Set(err.Error())
-		m.statusText.Set("配置未通过校验")
-		return core.Config{}, false
-	}
-	return config, true
-}
-
-func (m *Model) acceptConfig(config core.Config) {
-	m.saved = config
-	m.savedRev.Update(func(value int) int { return value + 1 })
-	m.address.Set(config.ProxyAddress)
-	m.port.Set(float64(config.ProxyPort))
-	m.bypassText.Set(strings.Join(config.BypassAddresses, "\n"))
-	m.bypassLocal.Set(config.BypassLocal)
-	m.autoStart.Set(config.AutoStart)
-	m.configErr = nil
-}
-
-func (m *Model) persistConfig(config, previous core.Config) (core.Config, error) {
-	startupChanged := config.AutoStart != previous.AutoStart
-	if startupChanged {
-		if m.options.Startup == nil {
-			return core.Config{}, fmt.Errorf("开机自启动设置不可用，配置未保存")
-		}
-		if err := m.options.Startup.SetAutoStart(m.options.ExecutablePath, config.AutoStart); err != nil {
-			return core.Config{}, fmt.Errorf("无法更新开机自启动设置，配置未保存：%w", err)
-		}
-	}
-	saved, err := core.SaveConfig(config, m.options.ConfigPath)
-	if err == nil {
-		return saved, nil
-	}
-	if startupChanged {
-		if rollbackErr := m.options.Startup.SetAutoStart(m.options.ExecutablePath, previous.AutoStart); rollbackErr != nil {
-			return core.Config{}, fmt.Errorf("%w\n恢复开机自启动设置失败：%v", err, rollbackErr)
-		}
-	}
-	return core.Config{}, err
 }
 
 func (m *Model) beginOperation(message string) int {
@@ -237,176 +214,127 @@ func (m *Model) applyStatus(state core.ProxyState) {
 	m.hasStatus.Set(true)
 }
 
-func (m *Model) Save() {
-	if m.busy.Peek() {
-		return
-	}
-	config, ok := m.validateDraft()
-	if !ok {
-		return
-	}
-	generation := m.beginOperation("正在保存配置…")
-	previous := m.saved
-	m.run(func() {
-		saved, err := m.persistConfig(config, previous)
-		m.post(func() {
-			if !m.currentGeneration(generation) {
-				return
-			}
-			m.busy.Set(false)
-			if err != nil {
-				m.errorText.Set(err.Error())
-				m.statusText.Set("配置保存失败")
-				return
-			}
-			m.acceptConfig(saved)
-			m.statusText.Set("配置已保存")
-		})
-	})
-}
-
 type toggleResult struct {
 	config     core.Config
-	saved      bool
 	state      core.ProxyState
+	pending    bool
 	statusRead bool
 	err        error
 }
 
-func (m *Model) Toggle() {
-	if m.busy.Peek() || m.exiting {
+func (m *Model) finishOperation() {
+	m.busy.Set(false)
+	toggle, exit := m.pendingToggle, m.pendingExit
+	m.pendingToggle, m.pendingExit = false, false
+	if m.errorText.Peek() != "" || m.warningText.Peek() != "" {
+		m.ShowWindow()
 		return
 	}
-	generation := m.beginOperation("正在读取并切换 Windows 代理…")
-	draft := m.draft()
-	previous := m.saved
+	if exit {
+		m.RequestExit()
+	} else if toggle {
+		m.Toggle()
+	}
+}
+
+func (m *Model) Toggle() {
+	if m.closed || m.exiting || m.closing || m.pendingExit || m.exitOpen.Peek() {
+		return
+	}
+	if m.busy.Peek() {
+		m.pendingToggle = !m.pendingToggle
+		return
+	}
+	m.switchProxy(true, false)
+}
+
+func (m *Model) ApplyButton() {
+	if m.closed || m.exiting || m.busy.Peek() || m.refreshing.Peek() || !m.hasStatus.Peek() {
+		return
+	}
+	m.switchProxy(false, !m.state.Peek().Enabled)
+}
+
+func (m *Model) switchProxy(fromTray, enable bool) {
+	message := "正在切换 Windows 代理…"
+	if !fromTray {
+		message = "正在关闭 Windows 代理…"
+		if enable {
+			message = "正在开启 Windows 代理…"
+		}
+	}
+	generation := m.beginOperation(message)
+	form := m.form.Peek()
+	loadFailed := m.configErr != nil && !m.dirty.Peek()
 	m.run(func() {
 		result := toggleResult{}
-		state, err := m.backend.Status()
-		if err != nil {
+		if fromTray {
+			state, err := m.backend.Status()
 			result.err = err
-		} else if state.Enabled {
-			m.post(func() {
-				if m.currentGeneration(generation) {
-					m.statusText.Set("正在关闭 Windows 代理…")
-				}
-			})
-			err = m.backend.Disable()
-			result.err = err
-		} else {
-			config, normalizeErr := core.NormalizeConfig(draft)
-			if normalizeErr != nil {
-				result.err = normalizeErr
-			} else {
-				m.post(func() {
-					if m.currentGeneration(generation) {
-						m.statusText.Set("正在保存配置并开启 Windows 代理…")
-					}
-				})
-				result.config, result.err = m.persistConfig(config, previous)
-				result.saved = result.err == nil
+			enable = !state.Enabled
+		}
+		if result.err == nil {
+			switch {
+			case !enable:
+				result.err = m.backend.Disable()
+			case loadFailed:
+				result.err = errors.New("请先检查并修改代理配置。")
+			default:
+				result.config, result.err = form.normalized()
 				if result.err == nil {
 					result.err = m.backend.Enable(result.config)
 				}
 			}
 		}
-		if current, statusErr := m.backend.Status(); statusErr == nil {
-			result.state, result.statusRead = current, true
-		}
+		result.readBack(m.backend, enable)
 		m.post(func() {
 			if !m.currentGeneration(generation) {
 				return
 			}
-			m.busy.Set(false)
-			if result.saved {
-				m.acceptConfig(result.config)
-			}
-			if result.statusRead {
-				m.applyStatus(result.state)
-			} else {
-				m.hasStatus.Set(false)
-			}
-			if result.err != nil {
-				m.errorText.Set(result.err.Error())
-				m.statusText.Set("代理操作失败")
-				return
-			}
-			if result.state.Enabled {
-				if !result.statusRead {
-					m.errorText.Set("代理设置已写入，但无法回读 Windows 当前状态。")
-					m.statusText.Set("请刷新代理状态")
-					return
-				}
-				expectedServer := result.config.ProxyServer()
-				expectedOverride := result.config.ProxyOverride()
-				if result.state.Server != expectedServer || result.state.Override != expectedOverride {
-					m.warningText.Set("设置已写入，但 Windows 当前状态与配置不一致。代理可能由组织策略或其他软件管理。")
-					m.statusText.Set("代理已开启，请核对当前设置")
-					return
-				}
-				m.statusText.Set("代理已开启")
-				return
-			}
-			if result.statusRead {
-				m.statusText.Set("代理已关闭，配置已保留")
-			} else {
-				m.statusText.Set("操作完成，但无法回读代理状态")
-			}
+			defer m.finishOperation()
+			m.showResult(result)
 		})
 	})
 }
 
-func (m *Model) EnableAtStartup() {
-	if m.busy.Peek() || m.exiting {
-		return
+func (r *toggleResult) readBack(backend core.Backend, enable bool) {
+	state, err := backend.Status()
+	r.state, r.statusRead = state, err == nil
+	if errors.Is(r.err, core.ErrNotificationPending) {
+		r.err = nil
+		r.pending = true
 	}
-	if m.configErr != nil {
-		m.errorText.Set("无法使用已保存配置自动开启代理。\n\n" + m.configErr.Error())
-		m.statusText.Set("自动开启代理失败")
-		m.ShowWindow()
-		return
-	}
-	config := m.saved
-	if !config.AutoStart {
-		return
-	}
-	generation := m.beginOperation("正在按已保存配置自动开启 Windows 代理…")
-	m.run(func() {
-		result := toggleResult{config: config}
-		result.err = m.backend.Enable(config)
-		if current, statusErr := m.backend.Status(); statusErr == nil {
-			result.state, result.statusRead = current, true
-		} else if result.err == nil {
-			result.err = fmt.Errorf("代理设置已写入，但无法回读 Windows 当前状态：%w", statusErr)
+	if err != nil {
+		r.err = errors.Join(r.err, fmt.Errorf("无法回读 Windows 代理状态，请刷新：%w", err))
+	} else if r.err == nil && state.Enabled != enable {
+		if enable {
+			r.err = errors.New("Windows 代理仍处于关闭状态，请检查系统策略或其他代理软件。")
+		} else {
+			r.err = errors.New("Windows 代理仍处于开启状态，请检查系统策略或其他代理软件。")
 		}
-		if result.err == nil && result.statusRead && !result.state.Enabled {
-			result.err = fmt.Errorf("Windows 代理仍处于关闭状态，可能被组织策略或其他软件修改")
-		}
-		m.post(func() {
-			if !m.currentGeneration(generation) {
-				return
-			}
-			m.busy.Set(false)
-			if result.statusRead {
-				m.applyStatus(result.state)
-			} else {
-				m.hasStatus.Set(false)
-			}
-			if result.err != nil {
-				m.errorText.Set("开机自动开启代理失败。\n\n" + result.err.Error())
-				m.statusText.Set("自动开启代理失败")
-				m.ShowWindow()
-				return
-			}
-			if result.state.Server != config.ProxyServer() || result.state.Override != config.ProxyOverride() {
-				m.warningText.Set("代理已开启，但 Windows 当前状态与保存的配置不一致。代理可能由组织策略或其他软件管理。")
-				m.statusText.Set("代理已自动开启，请核对当前设置")
-				m.ShowWindow()
-				return
-			}
-			m.statusText.Set("代理已按保存配置自动开启")
-		})
-	})
+	}
+}
+
+func (m *Model) showResult(r toggleResult) {
+	if r.statusRead {
+		m.applyStatus(r.state)
+	} else {
+		m.hasStatus.Set(false)
+	}
+	switch {
+	case r.err != nil:
+		m.errorText.Set(r.err.Error())
+		m.statusText.Set("代理操作失败")
+	case r.state.Enabled && (r.state.Server != r.config.ProxyServer() || r.state.Override != r.config.ProxyOverride()):
+		m.warningText.Set("Windows 当前设置与本次应用的配置不一致，请检查系统策略或其他代理软件。")
+		m.statusText.Set("代理已开启，请核对当前设置")
+	case r.pending:
+		m.statusText.Set(core.ErrNotificationPending.Error())
+	case r.state.Enabled:
+		m.statusText.Set("代理已开启")
+	default:
+		m.statusText.Set("代理已关闭，配置已保留")
+	}
 }
 
 func (m *Model) RefreshStatus(manual bool) {
@@ -417,6 +345,8 @@ func (m *Model) RefreshStatus(manual bool) {
 	generation := m.generation
 	m.refreshing.Set(true)
 	if manual {
+		m.errorText.Set("")
+		m.warningText.Set("")
 		m.statusText.Set("正在刷新 Windows 代理状态…")
 	}
 	m.run(func() {
@@ -449,7 +379,19 @@ func (m *Model) RefreshStatus(manual bool) {
 }
 
 func (m *Model) RequestExit() {
-	if m.busy.Peek() || m.exiting {
+	if m.closed || m.exiting || m.closing {
+		return
+	}
+	if m.busy.Peek() {
+		m.pendingExit = true
+		m.pendingToggle = false
+		m.statusText.Set("当前操作完成后退出…")
+		return
+	}
+	m.stopSaveTimer()
+	if m.saving || (m.dirty.Peek() && m.saveError.Peek() == "") {
+		m.pendingExit = true
+		m.autoSave()
 		return
 	}
 	if m.dirty.Peek() {
@@ -457,68 +399,47 @@ func (m *Model) RequestExit() {
 		m.exitOpen.Set(true)
 		return
 	}
-	m.startExit(false, core.Config{})
+	m.startExit()
 }
 
-func (m *Model) ConfirmExit(save bool) {
-	m.exitOpen.Set(false)
-	if m.busy.Peek() || m.exiting {
+func (m *Model) startExit() {
+	if m.busy.Peek() || m.exiting || m.closed || m.saving {
 		return
 	}
-	var config core.Config
-	if save {
-		var ok bool
-		config, ok = m.validateDraft()
-		if !ok {
-			return
-		}
-	}
-	m.startExit(save, config)
-}
-
-func (m *Model) startExit(save bool, config core.Config) {
+	m.exitOpen.Set(false)
+	m.closing = true
 	generation := m.beginOperation("正在关闭 Windows 代理并准备退出…")
-	previous := m.saved
 	m.run(func() {
-		var saved core.Config
 		var err error
-		if save {
-			saved, err = m.persistConfig(config, previous)
-		}
-		if err == nil {
+		if backend, ok := m.backend.(interface{ DisableForExit() error }); ok {
+			err = backend.DisableForExit()
+		} else {
 			err = m.backend.Disable()
 		}
-		var state core.ProxyState
-		statusRead := false
-		if err == nil {
-			state, err = m.backend.Status()
-			statusRead = err == nil
-			if err == nil && state.Enabled {
-				err = fmt.Errorf("Windows 代理仍处于开启状态，可能被组织策略或其他软件重新开启")
-			}
+		state, readErr := m.backend.Status()
+		err = errors.Join(err, readErr)
+		if err == nil && state.Enabled {
+			err = errors.New("Windows 代理仍处于开启状态，请检查系统策略或其他代理软件。")
 		}
 		m.post(func() {
-			if generation != m.generation || m.closed || m.exiting {
+			if !m.currentGeneration(generation) {
 				return
 			}
-			if save && saved.ProxyAddress != "" {
-				m.acceptConfig(saved)
-			}
-			if statusRead {
+			if readErr == nil {
 				m.applyStatus(state)
+			} else {
+				m.hasStatus.Set(false)
 			}
 			if err != nil {
+				m.closing = false
 				m.busy.Set(false)
-				m.errorText.Set("关闭代理失败，软件尚未退出。\n\n" + err.Error())
+				m.errorText.Set("退出未完成，请检查后重试。\n\n" + err.Error())
 				m.statusText.Set("退出已取消")
 				m.ShowWindow()
 				return
 			}
 			m.exiting = true
 			m.statusText.Set("代理已关闭，正在退出")
-			if m.tray != nil {
-				m.tray.Destroy()
-			}
 			mygo.App.Quit()
 		})
 	})

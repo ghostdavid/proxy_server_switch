@@ -24,15 +24,19 @@ if ($manifestText -notmatch [regex]::Escape("version=`"$version.0`"")) {
     throw 'The application manifest and project version differ.'
 }
 
-$packageName = "proxy_server_switch_go-v$version"
+$appName = $config.name
+if ($appName -cne 'proxy_switch' -or $manifestText -notmatch [regex]::Escape("name=`"$($config.identifier)`"")) {
+    throw 'Invalid application name or manifest identity.'
+}
+$packageName = "$appName-v$version"
 $tags = 'mygo_noinspector,mygo_nowebview'
 if ($UITest) {
     $packageName += '-e2e'
     $tags = 'e2e'
 }
 $packageDirectory = Join-Path $projectRoot ".local/$packageName"
-$executablePath = Join-Path $packageDirectory 'proxy_server_switch_go.exe'
-$resourcePath = Join-Path $projectRoot 'proxy_server_switch_go_windows_amd64.syso'
+$executablePath = Join-Path $packageDirectory "$appName.exe"
+$resourcePath = Join-Path $projectRoot "${appName}_windows_amd64.syso"
 $iconPath = Join-Path $projectRoot 'resources/app-icon.ico'
 New-Item -ItemType Directory -Path $packageDirectory -Force | Out-Null
 
@@ -43,8 +47,10 @@ try {
         throw 'go tool rsrc failed.'
     }
     $env:CGO_ENABLED = '0'
-    & go build -trimpath -tags $tags `
-        -ldflags '-s -w -H=windowsgui -X proxy_server_switch_go/internal/buildinfo.Signature=Local' `
+    $env:GOOS = 'windows'
+    $env:GOARCH = 'amd64'
+    & go build -mod=readonly -buildvcs=false -trimpath -tags $tags `
+        -ldflags "-s -w -H=windowsgui -X $appName/internal/buildinfo.Signature=Local" `
         -o $executablePath .
     if ($LASTEXITCODE -ne 0) {
         throw 'go build failed.'
